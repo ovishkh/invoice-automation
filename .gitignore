@@ -3,6 +3,10 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 data/
+output/cache/*
+output/results/*
+output/reports/*
+!output/**/.gitkeep
 .env
 .venv/
 venv/

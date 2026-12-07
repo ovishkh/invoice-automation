@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 from src.api_client import AccountingAPIClient
+from src.env_loader import load_env
 from src.models import (
     InvoiceRecord,
     InvoiceStatus,
@@ -20,8 +21,9 @@ from src.models import (
 from src.pipeline import load_results, register_record, save_results
 from src.verifier import verify_invoice
 
+load_env()
 BASE_DIR = Path(__file__).resolve().parent.parent
-RESULTS_PATH = BASE_DIR / "data" / "results.json"
+RESULTS_PATH = BASE_DIR / "output" / "results" / "results.json"
 
 app = FastAPI(title="Invoice Intake Review UI")
 

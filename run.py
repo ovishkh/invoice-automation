@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import csv
 import subprocess
 import sys
 import time
@@ -12,12 +13,35 @@ from pathlib import Path
 import uvicorn
 
 from src.api_client import AccountingAPIClient
+from src.env_loader import load_env
+from src.models import InvoiceRecord
 from src.pipeline import run_batch
 
 BASE_DIR = Path(__file__).resolve().parent
 INVOICES_DIR = BASE_DIR / "invoices"
-RESULTS_PATH = BASE_DIR / "data" / "results.json"
-CACHE_DIR = BASE_DIR / "data" / "cache"
+OUTPUT_DIR = BASE_DIR / "output"
+RESULTS_PATH = OUTPUT_DIR / "results" / "results.json"
+CACHE_DIR = OUTPUT_DIR / "cache"
+REPORT_PATH = OUTPUT_DIR / "reports" / "summary.csv"
+
+
+def write_summary_csv(records: list[InvoiceRecord], report_path: Path) -> None:
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    with report_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            ["filename", "status", "partner_code", "invoice_number", "total_amount", "accounting_id", "issues"]
+        )
+        for r in records:
+            writer.writerow([
+                r.filename,
+                r.status.value,
+                r.normalized.partner_code if r.normalized else "",
+                r.normalized.invoice_number if r.normalized else "",
+                r.normalized.total_amount if r.normalized else "",
+                r.accounting_id or "",
+                "; ".join(f"{i.code}: {i.message}" for i in r.issues),
+            ])
 
 
 def ensure_accounting_api_running(client: AccountingAPIClient) -> subprocess.Popen | None:
@@ -49,6 +73,7 @@ def ensure_accounting_api_running(client: AccountingAPIClient) -> subprocess.Pop
 
 
 def main() -> None:
+    load_env()
     parser = argparse.ArgumentParser(description="Automate Japanese invoice intake.")
     parser.add_argument(
         "--no-ui",
@@ -73,6 +98,8 @@ def main() -> None:
             cache_dir=CACHE_DIR,
             client=client,
         )
+        write_summary_csv(records, REPORT_PATH)
+        print(f"\nReport saved to {REPORT_PATH}")
         print("\n=== Summary ===")
         for r in records:
             inv_no = r.normalized.invoice_number if r.normalized else "-"
