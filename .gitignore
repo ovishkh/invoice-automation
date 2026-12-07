@@ -1,0 +1,9 @@
+TAKE_HOME.md
+__pycache__/
+*.py[cod]
+.pytest_cache/
+data/
+.env
+.venv/
+venv/
+.DS_Store
