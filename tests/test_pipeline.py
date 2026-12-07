@@ -151,3 +151,141 @@ def test_end_to_end_registration_and_duplicate(live_api_url: str, tmp_path: Path
         extractor_fn=fake_extractor,
     )
     assert rec2.status == InvoiceStatus.DUPLICATE
+
+
+def test_unknown_partner_due_date_and_low_confidence(live_api_url: str):
+    client = AccountingAPIClient(base_url=live_api_url)
+    partners = client.get_partners()
+
+    raw = RawExtractedInvoice(
+        supplier_name="新星ロジスティクス株式会社",
+        registration_no="T9090009000909",
+        invoice_number="SSL-2026-0203",
+        issue_date_raw="2026年2月3日",
+        due_date_raw="2026年1月31日",  # before issue_date
+        lines=[
+            RawLineItem(description="倉庫保管料", quantity=None, unit="式", unit_price=None, amount=120000, tax_rate="10%"),
+        ],
+        subtotal=120000,
+        tax_amount=12000,
+        total_amount=132000,
+        confidence=0.60,
+    )
+    payload, issues = normalize_invoice(raw, partners)
+    assert payload is not None
+    assert payload.partner_code == "UNMATCHED"
+    all_issues = verify_invoice(raw, payload, issues)
+    codes = {i.code for i in all_issues}
+    assert "PARTNER_NOT_FOUND" in codes
+    assert "DUE_DATE_BEFORE_ISSUE_DATE" in codes
+    assert "LOW_CONFIDENCE" in codes
+    assert has_blocking_issues(all_issues)
+
+
+def test_negative_discount_line_registration(live_api_url: str, tmp_path: Path):
+    client = AccountingAPIClient(base_url=live_api_url)
+    partners = client.get_partners()
+
+    def fake_extractor(_images: list[Path]) -> RawExtractedInvoice:
+        return RawExtractedInvoice(
+            supplier_name="みらいITソリューションズ株式会社",
+            registration_no="T5050005000505",
+            invoice_number="MIT-2026-014",
+            issue_date_raw="2026年2月10日",
+            due_date_raw="2026年3月31日",
+            lines=[
+                RawLineItem(description="業務システム改修", quantity=None, unit="式", unit_price=None, amount=450000, tax_rate="10%"),
+                RawLineItem(description="追加ライセンス", quantity=5, unit="本", unit_price=24000, amount=120000, tax_rate="10%"),
+                RawLineItem(description="値引き", quantity=None, unit="式", unit_price=None, amount="△ 30,000", tax_rate="10%"),
+            ],
+            subtotal=540000,
+            tax_amount=54000,
+            total_amount=594000,
+        )
+
+    rec = process_single_invoice(
+        ROOT / "invoices" / "invoice_12.jpg",
+        partners=partners,
+        client=client,
+        cache_dir=tmp_path,
+        extractor_fn=fake_extractor,
+    )
+    assert rec.status == InvoiceStatus.REGISTERED
+    assert rec.normalized is not None
+    assert rec.normalized.lines[2].amount == -30000
+
+
+def test_extraction_error_marks_failed(live_api_url: str, tmp_path: Path):
+    client = AccountingAPIClient(base_url=live_api_url)
+    partners = client.get_partners()
+
+    def broken_extractor(_images: list[Path]) -> RawExtractedInvoice:
+        raise RuntimeError("Simulated LLM timeout")
+
+    rec = process_single_invoice(
+        ROOT / "invoices" / "invoice_04.jpg",
+        partners=partners,
+        client=client,
+        cache_dir=tmp_path,
+        extractor_fn=broken_extractor,
+    )
+    assert rec.status == InvoiceStatus.FAILED
+    assert rec.issues[0].code == "EXTRACTION_ERROR"
+
+
+def test_review_ui_approve_flow(live_api_url: str, tmp_path: Path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from src import web_ui
+    from src.models import InvoiceRecord, NormalizedInvoicePayload, NormalizedLineItem, VerificationIssue
+    from src.pipeline import save_results
+
+    results_file = tmp_path / "results.json"
+    monkeypatch.setattr(web_ui, "RESULTS_PATH", results_file)
+    monkeypatch.setattr(web_ui, "AccountingAPIClient", lambda: AccountingAPIClient(base_url=live_api_url))
+
+    payload = NormalizedInvoicePayload(
+        partner_code="P-1002",
+        invoice_number="SATO-UI-001",
+        issue_date="2026-01-18",
+        due_date="2026-03-31",
+        lines=[NormalizedLineItem(description="事務用品セット", quantity=15, unit="セット", unit_price=4800, amount=72000, tax_code="T10")],
+        subtotal=72000,
+        tax_amount=7200,
+        total_amount=79200,
+    )
+    raw = RawExtractedInvoice(
+        supplier_name="有限会社佐藤商店",
+        registration_no="T2020002000202",
+        invoice_number="SATO-UI-001",
+        issue_date_raw="2026/01/18",
+        due_date_raw="2026/03/31",
+        lines=[RawLineItem(description="事務用品セット", quantity=15, unit="セット", unit_price=4800, amount=72000, tax_rate="10%")],
+        subtotal=72000,
+        tax_amount=7200,
+        total_amount=79200,
+        has_handwriting=True,
+        handwriting_notes="受領 stamp",
+    )
+    rec = InvoiceRecord(
+        filename="invoice_ui_test.jpg",
+        file_path="invoices/invoice_04.jpg",
+        raw=raw,
+        normalized=payload,
+        status=InvoiceStatus.NEEDS_REVIEW,
+        issues=[VerificationIssue(code="HANDWRITTEN_ANNOTATION", severity="error", message="stamp")],
+    )
+    save_results([rec], results_file)
+
+    tc = TestClient(web_ui.app)
+    resp = tc.get("/api/records")
+    assert resp.status_code == 200
+    assert len(resp.json()["records"]) == 1
+
+    # Approve with override_warnings=True registers it cleanly
+    approve_resp = tc.post(
+        "/api/records/invoice_ui_test.jpg/approve",
+        json={"payload": payload.model_dump(), "override_warnings": True},
+    )
+    assert approve_resp.status_code == 200
+    assert approve_resp.json()["registered"] is True
+    assert approve_resp.json()["record"]["status"] == "registered"
