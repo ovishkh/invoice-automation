@@ -131,10 +131,22 @@ HTML_PAGE = """<!DOCTYPE html>
     .issue { padding: 8px 10px; border-radius: 6px; font-size: 13px; }
     .issue.error { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
     .issue.warning { background: #fffbeb; border: 1px solid #fde68a; color: #92400e; }
-    textarea { width: 100%; flex: 1; min-height: 360px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 10px; border: 1px solid #d1d5db; border-radius: 6px; }
+    textarea { width: 100%; min-height: 220px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; padding: 10px; border: 1px solid #d1d5db; border-radius: 6px; }
     button { background: #2563eb; color: #fff; border: none; padding: 10px 16px; border-radius: 6px; font-weight: 600; cursor: pointer; }
-    button:hover { background: #1d4ed8; }
+    button:hover:not(:disabled) { background: #1d4ed8; }
+    button:disabled { background: #9ca3af; cursor: not-allowed; }
     .meta { font-size: 12px; color: #6b7280; }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: 11px; font-weight: 600; color: #4b5563; text-transform: uppercase; }
+    .field input { padding: 7px 9px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 13px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { border-bottom: 1px solid #e5e7eb; padding: 6px 4px; text-align: left; }
+    th { font-size: 11px; color: #6b7280; text-transform: uppercase; }
+    td input { width: 100%; padding: 4px 6px; border: 1px solid #e5e7eb; border-radius: 4px; font-size: 12px; }
+    td input.num { text-align: right; }
+    details { border: 1px solid #e5e7eb; border-radius: 6px; padding: 8px 10px; background: #f9fafb; }
+    summary { cursor: pointer; font-size: 12px; font-weight: 600; color: #4b5563; }
   </style>
 </head>
 <body>
@@ -189,6 +201,10 @@ HTML_PAGE = """<!DOCTYPE html>
       `).join('');
     }
 
+    function esc(v) {
+      return String(v ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+    }
+
     function selectRecord(filename) {
       selected = filename;
       renderSidebar();
@@ -205,7 +221,22 @@ HTML_PAGE = """<!DOCTYPE html>
         `<div class="issue ${i.severity}"><strong>[${i.code}]</strong> ${i.message}</div>`
       ).join('');
 
-      const payloadJson = JSON.stringify(rec.normalized || {}, null, 2);
+      const p = rec.normalized || {
+        partner_code: '', invoice_number: '', issue_date: '', due_date: '',
+        currency: 'JPY', lines: [], subtotal: 0, tax_amount: 0, total_amount: 0
+      };
+      const linesRows = (p.lines || []).map((l, idx) => `
+        <tr data-line-idx="${idx}">
+          <td><input data-k="description" value="${esc(l.description)}" /></td>
+          <td style="width:62px"><input class="num" data-k="quantity" value="${esc(l.quantity)}" /></td>
+          <td style="width:54px"><input data-k="unit" value="${esc(l.unit)}" /></td>
+          <td style="width:82px"><input class="num" data-k="unit_price" value="${esc(l.unit_price)}" /></td>
+          <td style="width:88px"><input class="num" data-k="amount" value="${esc(l.amount)}" /></td>
+          <td style="width:58px"><input data-k="tax_code" value="${esc(l.tax_code)}" /></td>
+        </tr>
+      `).join('');
+
+      const isLocked = rec.status === 'registered' || rec.status === 'duplicate';
       detailPanel.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;">
           <strong>${rec.filename}</strong>
@@ -213,20 +244,65 @@ HTML_PAGE = """<!DOCTYPE html>
         </div>
         ${rec.accounting_id ? `<div class="meta">Accounting ID: <strong>${rec.accounting_id}</strong></div>` : ''}
         ${issuesHtml}
-        <label class="meta">Normalized Accounting API Payload (editable JSON):</label>
-        <textarea id="payload-editor">${payloadJson}</textarea>
-        <button onclick="approve('${rec.filename}')">Verify &amp; Register to Accounting API</button>
+        <div class="form-grid">
+          <div class="field"><label>Partner Code</label><input id="f-partner" value="${esc(p.partner_code)}" /></div>
+          <div class="field"><label>Invoice Number</label><input id="f-invno" value="${esc(p.invoice_number)}" /></div>
+          <div class="field"><label>Issue Date</label><input id="f-issue" value="${esc(p.issue_date)}" /></div>
+          <div class="field"><label>Due Date</label><input id="f-due" value="${esc(p.due_date)}" /></div>
+        </div>
+        <table>
+          <thead><tr><th>Description</th><th>Qty</th><th>Unit</th><th>Price</th><th>Amount</th><th>Tax</th></tr></thead>
+          <tbody id="lines-body">${linesRows}</tbody>
+        </table>
+        <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr;">
+          <div class="field"><label>Subtotal (JPY)</label><input id="f-sub" value="${esc(p.subtotal)}" /></div>
+          <div class="field"><label>Tax (JPY)</label><input id="f-tax" value="${esc(p.tax_amount)}" /></div>
+          <div class="field"><label>Total (JPY)</label><input id="f-total" value="${esc(p.total_amount)}" /></div>
+        </div>
+        <details>
+          <summary>Advanced: Raw API JSON</summary>
+          <textarea id="payload-editor" style="margin-top:8px;">${JSON.stringify(p, null, 2)}</textarea>
+        </details>
+        <button ${isLocked ? 'disabled' : ''} onclick="approve('${rec.filename}')">
+          ${rec.status === 'registered' ? 'Already Registered' : rec.status === 'duplicate' ? 'Duplicate Invoice' : 'Verify & Register to Accounting API'}
+        </button>
         <div id="action-msg" class="meta"></div>
       `;
+    }
+
+    function collectPayloadFromForm() {
+      const lines = [...document.querySelectorAll('#lines-body tr')].map(tr => {
+        const get = k => tr.querySelector(`[data-k="${k}"]`).value.trim();
+        const optInt = v => (v === '' || v === 'null' ? null : parseInt(v, 10));
+        return {
+          description: get('description'),
+          quantity: optInt(get('quantity')),
+          unit: get('unit'),
+          unit_price: optInt(get('unit_price')),
+          amount: parseInt(get('amount'), 10),
+          tax_code: get('tax_code'),
+        };
+      });
+      return {
+        partner_code: document.getElementById('f-partner').value.trim(),
+        invoice_number: document.getElementById('f-invno').value.trim(),
+        issue_date: document.getElementById('f-issue').value.trim(),
+        due_date: document.getElementById('f-due').value.trim(),
+        currency: 'JPY',
+        lines,
+        subtotal: parseInt(document.getElementById('f-sub').value, 10),
+        tax_amount: parseInt(document.getElementById('f-tax').value, 10),
+        total_amount: parseInt(document.getElementById('f-total').value, 10),
+      };
     }
 
     async function approve(filename) {
       const msgEl = document.getElementById('action-msg');
       let parsed;
       try {
-        parsed = JSON.parse(document.getElementById('payload-editor').value);
+        parsed = collectPayloadFromForm();
       } catch (e) {
-        msgEl.textContent = 'Invalid JSON: ' + e.message;
+        msgEl.textContent = 'Invalid field value: ' + e.message;
         return;
       }
       msgEl.textContent = 'Submitting...';
