@@ -1,7 +1,7 @@
 # Submission
 
-- Name: [YOUR NAME]
-- Submission date (YYYY-MM-DD): [YYYY-MM-DD]
+- Name: Ovi Shekh
+- Submission date (YYYY-MM-DD): 2026-12-07
 - Hours actually spent: ~6 hours
 - Repository / how to run it: `https://github.com/ovishkh/invoice-automation` — `cp .env.example .env` (set `GEMINI_API_KEY`), then run `python3 run.py`
 
